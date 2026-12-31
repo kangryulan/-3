@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>자비스</title>
+<style>
+body{margin:0;background:#0b1020;color:#eef;font:15px/1.5 system-ui,sans-serif;text-align:center}
+canvas{display:block;margin:auto;width:min(100%,100vh);border:1px solid #234}
+button{font:inherit;padding:8px 14px;margin:4px}
+</style>
+<div><button id="b">카메라 켜기</button><button id="talk">🎙 음성 켜기</button><button id="split">분리</button><button id="join">합치기</button><button id="free">고정 풀기</button></div>
+<div>👌 집어서 이동·비틀기 · 같은 조각을 두 손으로 👌 크기 · ✌️ 입체 회전 · ✊ 고정 · 빈 곳을 두 손 👌 전체 확대·회전</div>
+<div id="say" aria-live="polite" style="white-space:pre-wrap;min-height:1.5em">카메라를 켜 주세요</div>
+<canvas id="c" width="640" height="480"></canvas>
+<video id="v" muted playsinline style="display:none"></video>
+<script type="module">
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const $=id=>document.getElementById(id),v=$('v'),c=$('c'),g=c.getContext('2d');
+const shapes=[[0,0,2,2.4,1.2],[0,2,1.4,1.2,1.2],[-1.6,0,.6,2,.6],[1.6,0,.6,2,.6],[-.6,-2,.7,1.4,.7],[.6,-2,.7,1.4,.7]];
+const edges=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+const U=42;
+let pieces=[],tracks=[],view={s:1,r:0,x:320,y:240},both=null,auto=false,last=-1;
+function place(gap){
+  tracks=[];both=null;
+  pieces=shapes.map(([x,y,w,h,d])=>({w,h,d,x:x*U*gap,y:-y*U*gap,k:1,a:0,yaw:.5,pitch:.4,lock:false}));
+}
+function reset(){view={s:1,r:0,x:320,y:240};place(1)}
+reset();
+$('split').onclick=()=>place(1.5);
+$('join').onclick=reset;
+$('free').onclick=()=>pieces.forEach(p=>p.lock=false);
+function world(x,y){
+  const dx=x-view.x,dy=y-view.y,co=Math.cos(-view.r),si=Math.sin(-view.r);
+  return[(dx*co-dy*si)/view.s,(dx*si+dy*co)/view.s];
+}
+function near(x,y){
+  return pieces.map(p=>[Math.hypot(p.x-x,p.y-y),p]).filter(([d,p])=>d<Math.max(p.w,p.h)*U*p.k*.55+20).sort((a,b)=>a[0]-b[0])[0]?.[1];
+}
+function draw(){
+  g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,640,480);
+  g.translate(view.x,view.y);g.rotate(view.r);g.scale(view.s,view.s);g.lineWidth=2;
+  for(const p of pieces){
+    if(auto&&!p.lock)p.yaw+=.02;
+    const pts=[...Array(8).keys()].map(i=>{
+      const X=(i&4?p.w:-p.w)/2,Y=(i&2?p.h:-p.h)/2,Z=(i&1?p.d:-p.d)/2;
+      const x=X*Math.cos(p.yaw)+Z*Math.sin(p.yaw),z=Z*Math.cos(p.yaw)-X*Math.sin(p.yaw),y=Y*Math.cos(p.pitch)-z*Math.sin(p.pitch);
+      return[p.x+(x*Math.cos(p.a)+y*Math.sin(p.a))*U*p.k,p.y+(x*Math.sin(p.a)-y*Math.cos(p.a))*U*p.k]});
+    g.strokeStyle=p.lock?'#ffd94d':tracks.some(t=>t.p===p)?'#ff7ad9':'#7fffe0';
+    for(const [i,j] of edges){g.beginPath();g.moveTo(...pts[i]);g.lineTo(...pts[j]);g.stroke()}
+  }
+  g.setTransform(1,0,0,1,0,0);
+}
+function update(hands){
+  const free=[...tracks];
+  tracks=hands.map(h=>{
+    let best=-1,d=160;
+    free.forEach((t,i)=>{const n=Math.hypot(t.wrist[0]-h[0][0],t.wrist[1]-h[0][1]);if(n<d){d=n;best=i}});
+    const t=best<0?{}:free.splice(best,1)[0];
+    const dist=(i,j)=>Math.hypot(h[i][0]-h[j][0],h[i][1]-h[j][1]),palm=dist(0,9),out=i=>dist(i,0)>dist(i-2,0);
+    const fist=![8,12,16,20].some(out);
+    t.pinch=!fist&&dist(4,8)<palm*(t.pinch?.55:.35);
+    const vee=!t.pinch&&out(8)&&out(12)&&!out(16)&&!out(20);
+    t.wrist=h[0];
+    t.at=[(h[4][0]+h[8][0])/2,(h[4][1]+h[8][1])/2];
+    t.angle=Math.atan2(h[9][1]-h[0][1],h[9][0]-h[0][0]);
+    t.gesture=fist?'fist':t.pinch?'pinch':vee?'vee':'open';
+    return t;
+  });
+  for(const t of tracks){
+    const [x,y]=world(...t.at);
+    if(t.gesture==='vee'){
+      const center=world(...t.wrist);
+      t.rp=t.rp||near(x,y)||near(...center)||'all';
+      if(t.prev)for(const p of t.rp==='all'?pieces:[t.rp])if(!p.lock){p.yaw+=(t.wrist[0]-t.prev[0])/70;p.pitch+=(t.wrist[1]-t.prev[1])/90}
+      t.prev=t.wrist;t.p=null;continue;
+    }
+    t.rp=t.prev=null;
+    if(t.gesture==='fist'){const p=t.p||near(...world(...t.wrist));if(p)p.lock=true;t.p=null;continue}
+    if(!t.pinch){t.p=null;t.tried=false;continue}
+    if(!t.tried){
+      t.tried=true;
+      const p=near(x,y);
+      if(p&&!p.lock){t.p=p;t.off=[p.x-x,p.y-y];t.start=t.angle-p.a}
+    }
+  }
+  for(const p of pieces){
+    const hold=tracks.filter(t=>t.p===p);
+    if(hold.length===2){
+      const d=Math.hypot(hold[0].at[0]-hold[1].at[0],hold[0].at[1]-hold[1].at[1]);
+      if(!p.base)p.base=d/p.k;
+      p.k=Math.max(.4,Math.min(3,d/p.base));
+      hold.forEach(t=>t.two=true);
+      continue;
+    }
+    p.base=0;
+    const t=hold[0];if(!t)continue;
+    const [x,y]=world(...t.at);
+    if(t.two){t.two=false;t.off=[p.x-x,p.y-y];t.start=t.angle-p.a}
+    p.x=x+t.off[0];p.y=y+t.off[1];p.a=t.angle-t.start;
+  }
+  const empty=tracks.filter(t=>t.pinch&&!t.p);
+  if(empty.length===2){
+    const [a,b]=empty.map(t=>t.at).sort((m,n)=>m[0]-n[0]);
+    const d=Math.hypot(b[0]-a[0],b[1]-a[1]),r=Math.atan2(b[1]-a[1],b[0]-a[0]),m=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+    if(both){
+      view.s=Math.max(.4,Math.min(3,view.s*d/both.d));view.r+=r-both.r;
+      view.x+=m[0]-both.m[0];view.y+=m[1]-both.m[1];
+    }
+    both={d,r,m};
+  }else both=null;
+}
+$('b').onclick=async()=>{
+  $('b').disabled=true;$('say').textContent='준비 중이에요';
+  try{
+    const {FilesetResolver,HandLandmarker}=await import(CDN+'/vision_bundle.mjs');
+    const files=await FilesetResolver.forVisionTasks(CDN+'/wasm');
+    const model=await HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:2});
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:'user'}});
+    await v.play();$('b').hidden=true;$('say').textContent='손을 보여 주세요';
+    (function loop(){
+      requestAnimationFrame(loop);
+      if(v.currentTime===last)return;last=v.currentTime;
+      const hands=model.detectForVideo(v,performance.now()).landmarks.map(h=>h.map(p=>[(1-p.x)*640,p.y*480]));
+      update(hands);draw();
+      for(const t of tracks){g.beginPath();g.arc(...t.at,t.pinch?9:5,0,7);g.fillStyle=t.pinch?'#ff7ad9':'#2f8cff';g.fill()}
+    })();
+  }catch(e){$('b').disabled=false;$('say').textContent='시작하지 못했어요: '+e.message}
+};
+draw();
+let list=[];
+try{list=JSON.parse(localStorage.getItem('jarvis-tab'))||[]}catch(e){}
+const keep=()=>{try{localStorage.setItem('jarvis-tab',JSON.stringify(list))}catch(e){}};
+let talking=false;
+function reply(t){
+  $('say').textContent=t;draw();
+  if(!window.speechSynthesis)return;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(t);u.lang='ko-KR';u.pitch=.7;
+  talking=true;u.onend=u.onerror=()=>setTimeout(()=>talking=false,400);
+  speechSynthesis.speak(u);
+}
+function run(q){
+  const now=new Date(),add=q.match(/(오전|오후|저녁|밤)?\s*(\d{1,2})시\s*(?:(\d{1,2})분|(반))?(?:에)?\s*(.+?)\s*(?:일정)?\s*(?:넣어|추가|잡아|적어)/);
+  if(add){
+    let h=+add[2];if(add[1]&&add[1]!=='오전'&&h<12)h+=12;
+    const item=String(h).padStart(2,'0')+':'+String(add[4]?30:add[3]||0).padStart(2,'0')+' '+add[5];
+    list.push(item);list.sort();keep();reply(item+' 추가했어요.');
+  }else if(/일정.*(지워|삭제)/.test(q)){list=[];keep();reply('일정을 모두 지웠어요.')}
+  else if(/일정|스케줄|할 ?일/.test(q))reply(list.length?list.join('\n'):'저장된 일정이 없어요.');
+  else if(/몇 ?시|시간/.test(q))reply('지금은 '+now.getHours()+'시 '+now.getMinutes()+'분이에요.');
+  else if(/날짜|며칠|요일/.test(q))reply(now.toLocaleDateString('ko-KR',{month:'long',day:'numeric',weekday:'long'}));
+  else if(/분리|나눠|떼어|흩/.test(q)){place(1.5);reply('분리했어요.')}
+  else if(/합쳐|합치|조립|처음|원래/.test(q)){reset();reply('합쳤어요.')}
+  else if(/풀어|해제/.test(q)){pieces.forEach(p=>p.lock=false);reply('고정을 풀었어요.')}
+  else if(/멈춰|정지|그만 ?돌/.test(q)){auto=false;reply('멈췄어요.')}
+  else if(/돌려|회전/.test(q)){auto=true;reply('회전할게요.')}
+  else if(/크게|키워|확대/.test(q)){view.s=Math.min(3,view.s*1.3);reply('키웠어요.')}
+  else if(/작게|줄여|축소/.test(q)){view.s=Math.max(.4,view.s/1.3);reply('줄였어요.')}
+  else $('say').textContent='들은 말: '+q;
+}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let listening=false;
+function listen(){
+  const rec=new SR();rec.lang='ko-KR';rec.continuous=true;
+  rec.onresult=e=>{if(!talking&&listening)run(e.results[e.results.length-1][0].transcript.trim())};
+  rec.onerror=e=>{if(e.error==='not-allowed'||e.error==='audio-capture'){listening=false;$('talk').textContent='🎙 음성 켜기';$('say').textContent='마이크를 허용해 주세요.'}};
+  rec.onend=()=>{if(listening)setTimeout(listen,300)};
+  try{rec.start()}catch(e){}
+  window.rec=rec;
+}
+$('talk').onclick=()=>{
+  if(!SR){$('say').textContent='이 브라우저는 음성 인식을 지원하지 않아요.';return}
+  listening=!listening;
+  $('talk').textContent=listening?'🎙 음성 끄기':'🎙 음성 켜기';
+  if(listening)listen();else window.rec?.abort();
+};
+</script>
+</html>
